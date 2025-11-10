@@ -6,15 +6,15 @@ import (
 	"net"
 	"os"
 	"runtime"
-	"sort"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 	"ipsetlist/config"
 	"ipsetlist/network"
@@ -35,8 +35,6 @@ type App struct {
 	gatewayEntry    *widget.Entry
 	dnsEntry        *widget.Entry
 	dnsSpeedButton  *widget.Button
-	dnsList         *widget.List
-	selectedDNS     []string
 	
 	staticRadio     *widget.RadioGroup
 	saveButton      *widget.Button
@@ -52,7 +50,7 @@ func (a *App) Initialize() error {
 	// 初始化Fyne应用
 	a.app = app.New()
 	a.window = a.app.NewWindow("IP设置工具")
-	a.window.Resize(fyne.NewSize(800, 600)) // 增加窗口大小以容纳DNS测速功能
+	a.window.Resize(fyne.NewSize(650, 500)) // 简化窗口大小
 
 	// 初始化网络管理器
 	a.networkManager = network.GetNetworkManager()
@@ -62,7 +60,6 @@ func (a *App) Initialize() error {
 
 	// 初始化DNS测速器
 	a.dnsSpeedTest = network.NewDNSSpeedTest()
-	a.selectedDNS = make([]string, 0, 2)
 
 	// 加载配置
 	var err error
@@ -104,53 +101,15 @@ func (a *App) buildUI() {
 	a.dnsEntry = widget.NewEntry()
 	a.dnsEntry.SetPlaceHolder("例如: 8.8.8.8")
 	
-	// DNS测速功能
+	// DNS测速按钮
 	a.dnsSpeedButton = widget.NewButton("DNS测速", a.onDNSSpeedTest)
-	a.dnsList = widget.NewList(
-		func() int {
-			return len(a.getDNSResults())
-		},
-		func() fyne.CanvasObject {
-			return container.NewHBox(
-				widget.NewCheck("", nil),
-				widget.NewLabel("DNS服务器"),
-				widget.NewLabel("延迟"),
-			)
-		},
-		func(i widget.ListItemID, o fyne.CanvasObject) {
-			results := a.getDNSResults()
-			if i < len(results) {
-				container := o.(*fyne.Container)
-				check := container.Objects[0].(*widget.Check)
-				nameLabel := container.Objects[1].(*widget.Label)
-				delayLabel := container.Objects[2].(*widget.Label)
-				
-				result := results[i]
-				nameLabel.SetText(result.Name + " (" + result.Address + ")")
-				delayLabel.SetText(fmt.Sprintf("%.1fms", float64(result.Delay.Microseconds())/1000))
-				
-				// 设置复选框状态
-				check.SetChecked(a.isDNSSelected(result.Address))
-				check.OnChanged = func(checked bool) {
-					a.onDNSSelectionChanged(result.Address, checked)
-				}
-			}
-		},
-	)
+	a.dnsSpeedButton.Importance = widget.HighImportance
 
 	// 按钮
 	a.saveButton = widget.NewButton("保存方案", a.onSaveProfile)
 	a.applyButton = widget.NewButton("应用设置", a.onApplySettings)
-	a.refreshButton = widget.NewButton("刷新接口", a.onRefreshInterfaces)
-
-	// DNS测速区域
-	dnsSpeedLabel := widget.NewLabel("DNS测速:")
-	dnsSpeedContainer := container.NewBorder(
-		nil, nil, dnsSpeedLabel, a.dnsSpeedButton,
-		container.NewVBox(
-			a.dnsList,
-		),
-	)
+	a.applyButton.Importance = widget.HighImportance
+	a.refreshButton = widget.NewButton("刷新接口", a.refreshInterfaces)
 
 	// 布局
 	content := container.NewVBox(
@@ -169,9 +128,7 @@ func (a *App) buildUI() {
 			widget.NewFormItem("DNS服务器:", a.dnsEntry),
 		),
 		widget.NewSeparator(),
-		dnsSpeedContainer,
-		widget.NewSeparator(),
-		container.NewHBox(a.saveButton, a.applyButton),
+		container.NewHBox(a.dnsSpeedButton, layout.NewSpacer(), a.saveButton, a.applyButton),
 	)
 
 	a.window.SetContent(content)
@@ -182,12 +139,7 @@ func (a *App) buildUI() {
 	a.updateUIState()
 }
 
-// getDNSResults 获取DNS测速结果
-func (a *App) getDNSResults() []network.DNSServer {
-	// 这里应该返回实际的测速结果
-	// 临时返回空列表
-	return []network.DNSServer{}
-}
+
 
 // onProfileSelected 配置方案选择处理
 func (a *App) onProfileSelected(profileName string) {
@@ -209,6 +161,10 @@ func (a *App) onProfileSelected(profileName string) {
 	if a.staticRadio != nil {
 		if profile.Type == "dhcp" {
 			a.staticRadio.SetSelected("DHCP")
+			// DHCP模式下也支持DNS配置
+			if profile.IPConfig != nil && a.dnsEntry != nil {
+				a.dnsEntry.SetText(profile.IPConfig.DNS)
+			}
 		} else {
 			a.staticRadio.SetSelected("静态IP")
 			if profile.IPConfig != nil {
@@ -247,8 +203,8 @@ func (a *App) onDNSSpeedTest() {
 			return
 		}
 		
-		// 创建实时更新的测速对话框
-		a.showRealtimeDNSSpeedTest(dnsServers)
+		// 显示简洁的测速对话框
+		a.showSimpleDNSSpeedTest(dnsServers)
 	}()
 }
 
@@ -282,11 +238,13 @@ func (a *App) updateUIState() {
 	if a.gatewayEntry != nil {
 		a.gatewayEntry.Disable()
 	}
-	if a.dnsEntry != nil {
-		a.dnsEntry.Disable()
-	}
 	if a.saveButton != nil {
 		a.saveButton.Disable()
+	}
+	
+	// DNS输入框在两种模式下都可用
+	if a.dnsEntry != nil {
+		a.dnsEntry.Enable()
 	}
 	
 	if isStatic {
@@ -299,57 +257,13 @@ func (a *App) updateUIState() {
 		if a.gatewayEntry != nil {
 			a.gatewayEntry.Enable()
 		}
-		if a.dnsEntry != nil {
-			a.dnsEntry.Enable()
-		}
 		if a.saveButton != nil {
 			a.saveButton.Enable()
 		}
 	}
 }
 
-// isDNSSelected 检查DNS是否被选中
-func (a *App) isDNSSelected(addr string) bool {
-	for _, selected := range a.selectedDNS {
-		if selected == addr {
-			return true
-		}
-	}
-	return false
-}
 
-// onDNSSelectionChanged DNS选择变化处理
-func (a *App) onDNSSelectionChanged(addr string, checked bool) {
-	if checked {
-		// 添加到选中列表（最多2个）
-		if len(a.selectedDNS) < 2 {
-			a.selectedDNS = append(a.selectedDNS, addr)
-		} else {
-			// 如果已经选择了2个，替换第一个
-			a.selectedDNS[0] = a.selectedDNS[1]
-			a.selectedDNS[1] = addr
-		}
-	} else {
-		// 从选中列表移除
-		for i, selected := range a.selectedDNS {
-			if selected == addr {
-				a.selectedDNS = append(a.selectedDNS[:i], a.selectedDNS[i+1:]...)
-				break
-			}
-		}
-	}
-	
-	// 更新DNS输入框
-	a.updateDNSEntry()
-}
-
-// updateDNSEntry 更新DNS输入框
-func (a *App) updateDNSEntry() {
-	if len(a.selectedDNS) > 0 {
-		dnsText := strings.Join(a.selectedDNS, ", ")
-		a.dnsEntry.SetText(dnsText)
-	}
-}
 
 // loadDNSServers 从文件加载DNS服务器列表
 func (a *App) loadDNSServers() []string {
@@ -383,186 +297,82 @@ func (a *App) loadDNSServers() []string {
 	return servers
 }
 
-// showRealtimeDNSSpeedTest 显示实时DNS测速对话框
-func (a *App) showRealtimeDNSSpeedTest(dnsServers []string) {
-	// 创建对话框内容
+// showSimpleDNSSpeedTest 显示简洁的DNS测速对话框（无实时进度）
+func (a *App) showSimpleDNSSpeedTest(dnsServers []string) {
+	// 创建简洁的对话框内容
 	content := container.NewVBox()
 	
 	// 标题和状态
 	titleLabel := widget.NewLabel("DNS测速进行中...")
-	statusLabel := widget.NewLabel(fmt.Sprintf("正在测试 %d 个DNS服务器", len(dnsServers)))
-	progressLabel := widget.NewLabel("准备开始测试...")
+	statusLabel := widget.NewLabel(fmt.Sprintf("正在测试 %d 个DNS服务器，请稍候...", len(dnsServers)))
 	
 	content.Add(titleLabel)
 	content.Add(statusLabel)
-	content.Add(progressLabel)
-	content.Add(widget.NewSeparator())
 	
-	// 实时结果容器
-	resultsContainer := container.NewVBox()
-	content.Add(resultsContainer)
-	
-	// 创建滚动容器
-	scroll := container.NewScroll(content)
-	scroll.SetMinSize(fyne.NewSize(500, 400))
+	// 结果显示区域
+	resultsLabel := widget.NewLabel("")
+	content.Add(resultsLabel)
 	
 	// 创建对话框
-	dnsDialog := dialog.NewCustom("DNS实时测速", "取消", scroll, a.window)
-	dnsDialog.Resize(fyne.NewSize(550, 450))
-	
-	// 用于更新UI的通道
-	updateChan := make(chan network.DNSServer, len(dnsServers))
-	doneChan := make(chan bool)
+	dnsDialog := dialog.NewCustom("DNS测速", "取消", content, a.window)
+	dnsDialog.Resize(fyne.NewSize(400, 300))
 	
 	// 启动测速goroutine
 	go func() {
-		a.window.SetTitle("IP设置工具 - DNS测速中...")
+		// 使用DNS测速器测试所有服务器
+		testResults := a.dnsSpeedTest.TestDNSServers(dnsServers)
 		
-		// 使用通道来收集实时结果
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		var completedCount int
+		// 测速完成，更新UI
+		a.window.SetTitle("IP设置工具 - DNS测速完成")
+		titleLabel.SetText("DNS测速完成！")
+		statusLabel.SetText(fmt.Sprintf("共测试 %d 个DNS服务器", len(dnsServers)))
 		
-		for i, server := range dnsServers {
-			wg.Add(1)
-			go func(index int, addr string) {
-				defer wg.Done()
-				
-				// 测试单个DNS服务器
-				delay := a.dnsSpeedTest.TestSingleDNSServer(addr)
-				
-				mu.Lock()
-				completedCount++
-				mu.Unlock()
-				
-				// 发送结果到更新通道
-				updateChan <- network.DNSServer{
-					Name:     network.GetDNSName(addr),
-					Address:  addr,
-					Delay:    delay,
-					Priority: index,
-				}
-			}(i, server)
-		}
-		
-		// 等待所有测试完成
-		go func() {
-			wg.Wait()
-			close(updateChan)
-			doneChan <- true
-		}()
-	}()
-	
-	// UI更新goroutine
-	go func() {
-		var results []network.DNSServer
-		var resultLabels []*widget.Label
-		
-		for result := range updateChan {
-			results = append(results, result)
-			
-			// 按延迟排序
-			sort.Slice(results, func(i, j int) bool {
-				return results[i].Delay < results[j].Delay
-			})
-			
-			// 更新进度
-			statusLabel.SetText(fmt.Sprintf("已测试 %d/%d 个DNS服务器", len(results), len(dnsServers)))
-			
-			// 显示最新结果（最多显示15个）
-			maxDisplay := 15
-			if len(results) < maxDisplay {
-				maxDisplay = len(results)
+		// 显示最快的结果（只显示前3个）
+		if len(testResults) >= 1 {
+			displayCount := 3
+			if len(testResults) < displayCount {
+				displayCount = len(testResults)
 			}
 			
-			// 清除旧的结果标签
-			for _, label := range resultLabels {
-				resultsContainer.Remove(label)
-			}
-			resultLabels = nil
-			
-			// 添加新的结果
-			for i := 0; i < maxDisplay; i++ {
-				result := results[i]
+			resultText := "最快的DNS服务器：\n"
+			for i := 0; i < displayCount; i++ {
+				result := testResults[i]
 				delayText := fmt.Sprintf("%.1fms", float64(result.Delay.Microseconds())/1000)
 				if result.Delay >= 2*time.Second {
 					delayText = "超时"
 				}
-				
-				resultText := fmt.Sprintf("%d. %s (%s) - %s", i+1, result.Name, result.Address, delayText)
-				resultLabel := widget.NewLabel(resultText)
-				resultLabels = append(resultLabels, resultLabel)
-				resultsContainer.Add(resultLabel)
+				resultText += fmt.Sprintf("%d. %s (%s) - %s\n", i+1, result.Name, result.Address, delayText)
 			}
+			resultsLabel.SetText(resultText)
 			
-			// 更新UI
-			resultsContainer.Refresh()
-			content.Refresh()
-		}
-		
-		// 测试完成
-		<-doneChan
-		a.window.SetTitle("IP设置工具 - DNS测速完成")
-		titleLabel.SetText("DNS测速完成！")
-		statusLabel.SetText(fmt.Sprintf("共测试 %d 个DNS服务器，显示前 %d 个结果", len(dnsServers), len(results)))
-		
-		// 添加选择按钮
-		if len(results) >= 2 {
-			selectButton := widget.NewButton("选择最快的2个DNS", func() {
-				a.selectedDNS = []string{results[0].Address, results[1].Address}
-				a.updateDNSEntry()
+			// 添加应用按钮
+			applyButton := widget.NewButton("应用最快的DNS", func() {
+				// 应用最快的DNS
+				if len(testResults) >= 1 {
+					dnsText := testResults[0].Address
+					if len(testResults) >= 2 {
+						dnsText += ", " + testResults[1].Address
+					}
+					a.dnsEntry.SetText(dnsText)
+				}
 				dnsDialog.Hide()
 			})
-			resultsContainer.Add(widget.NewSeparator())
-			resultsContainer.Add(selectButton)
-			resultsContainer.Refresh()
+			
+			content.Add(widget.NewSeparator())
+			content.Add(applyButton)
+			content.Refresh()
+		} else {
+			resultsLabel.SetText("未找到可用的DNS服务器")
 		}
 	}()
 	
 	dnsDialog.Show()
 }
 
-// showDNSSpeedResults 显示DNS测速结果（备用函数）
+// showDNSSpeedResults 显示DNS测速结果（已简化）
 func (a *App) showDNSSpeedResults(results []network.DNSServer) {
-	// 创建结果对话框
-	content := container.NewVBox()
-	
-	// 添加说明
-	content.Add(widget.NewLabel("DNS测速结果（按延迟升序排列）："))
-	content.Add(widget.NewLabel(""))
-	
-	// 显示前10个结果
-	maxDisplay := 10
-	if len(results) < maxDisplay {
-		maxDisplay = len(results)
-	}
-	
-	for i := 0; i < maxDisplay; i++ {
-		result := results[i]
-		delayText := fmt.Sprintf("%.1fms", float64(result.Delay.Microseconds())/1000)
-		if result.Delay >= 2*time.Second {
-			delayText = "超时"
-		}
-		
-		row := container.NewHBox(
-			widget.NewLabel(result.Name),
-			widget.NewLabel(result.Address),
-			widget.NewLabel(delayText),
-		)
-		content.Add(row)
-	}
-	
-	// 添加选择按钮
-	content.Add(widget.NewLabel(""))
-	selectButton := widget.NewButton("选择最快的2个DNS", func() {
-		if len(results) >= 2 {
-			a.selectedDNS = []string{results[0].Address, results[1].Address}
-			a.updateDNSEntry()
-		}
-	})
-	content.Add(selectButton)
-	
-	dialog.ShowCustom("DNS测速结果", "关闭", content, a.window)
+	// DNS测速功能已简化，显示提示信息
+	dialog.ShowInformation("提示", "DNS测速功能已简化，请直接在DNS输入框中输入DNS服务器地址", a.window)
 }
 
 func (a *App) refreshInterfaces() {
@@ -612,6 +422,12 @@ func (a *App) onSaveProfile() {
 
 			if a.staticRadio.Selected == "DHCP" {
 				profile.Type = "dhcp"
+				// DHCP模式下也支持DNS配置
+				if a.dnsEntry.Text != "" {
+					profile.IPConfig = &config.IPConfig{
+						DNS: a.dnsEntry.Text,
+					}
+				}
 			} else {
 				profile.IPConfig = &config.IPConfig{
 					IPAddress:  a.ipEntry.Text,
@@ -645,7 +461,12 @@ func (a *App) onApplySettings() {
 	var err error
 
 	if a.staticRadio.Selected == "DHCP" {
-		err = a.networkManager.SetDHCP(interfaceName)
+		// DHCP模式下也支持DNS配置
+		if a.dnsEntry.Text != "" {
+			err = a.networkManager.SetDHCPWithDNS(interfaceName, a.dnsEntry.Text)
+		} else {
+			err = a.networkManager.SetDHCP(interfaceName)
+		}
 	} else {
 		// 验证输入
 		if a.ipEntry.Text == "" || a.subnetEntry.Text == "" {
@@ -668,8 +489,68 @@ func (a *App) onApplySettings() {
 	dialog.ShowInformation("成功", "网络设置已应用", a.window)
 }
 
-func (a *App) onRefreshInterfaces() {
-	a.refreshInterfaces()
+// showSaveDNSProfileDialog 显示保存DNS方案对话框（已简化）
+func (a *App) showSaveDNSProfileDialog() {
+	// DNS测速功能已简化，显示提示信息
+	dialog.ShowInformation("提示", "请在DNS输入框中直接输入DNS服务器地址，如：8.8.8.8, 1.1.1.1", a.window)
+}
+
+// onDNSSettings DNS设置按钮处理
+func (a *App) onDNSSettings() {
+	// 创建设置对话框
+	timeoutEntry := widget.NewEntry()
+	timeoutEntry.SetText("2000")
+	timeoutEntry.SetPlaceHolder("毫秒，如: 2000")
+	
+	workersEntry := widget.NewEntry()
+	workersEntry.SetText("10")
+	workersEntry.SetPlaceHolder("最大并发数，如: 10")
+	
+	retriesEntry := widget.NewEntry()
+	retriesEntry.SetText("2")
+	retriesEntry.SetPlaceHolder("重试次数，如: 2")
+	
+	content := widget.NewForm(
+		widget.NewFormItem("超时时间 (毫秒):", timeoutEntry),
+		widget.NewFormItem("最大并发数:", workersEntry),
+		widget.NewFormItem("重试次数:", retriesEntry),
+	)
+	
+	dialog := dialog.NewCustomConfirm("DNS测速设置", "保存", "取消", content, 
+		func(save bool) {
+			if !save {
+				return
+			}
+			
+			// 解析并验证输入
+			timeout, err := strconv.Atoi(timeoutEntry.Text)
+			if err != nil || timeout < 500 || timeout > 10000 {
+				dialog.ShowError(fmt.Errorf("超时时间必须是500-10000之间的数字"), a.window)
+				return
+			}
+			
+			workers, err := strconv.Atoi(workersEntry.Text)
+			if err != nil || workers < 1 || workers > 50 {
+				dialog.ShowError(fmt.Errorf("并发数必须是1-50之间的数字"), a.window)
+				return
+			}
+			
+			retries, err := strconv.Atoi(retriesEntry.Text)
+			if err != nil || retries < 0 || retries > 5 {
+				dialog.ShowError(fmt.Errorf("重试次数必须是0-5之间的数字"), a.window)
+				return
+			}
+			
+			// 应用设置
+			a.dnsSpeedTest.Timeout = time.Duration(timeout) * time.Millisecond
+			a.dnsSpeedTest.MaxWorkers = workers
+			a.dnsSpeedTest.Retries = retries
+				
+			dialog.ShowInformation("成功", "DNS测速设置已保存", a.window)
+		}, a.window)
+	
+	dialog.Resize(fyne.NewSize(400, 300))
+	dialog.Show()
 }
 
 func (a *App) Run() {

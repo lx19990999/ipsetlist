@@ -81,6 +81,29 @@ func (m *MacOSNetworkManager) SetDHCP(interfaceName string) error {
 	return nil
 }
 
+func (m *MacOSNetworkManager) SetDHCPWithDNS(interfaceName string, dns string) error {
+	cmd := exec.Command("networksetup", "-setdhcp", interfaceName)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("设置DHCP失败: %v", err)
+	}
+
+	// 设置静态DNS（在DHCP模式下）
+	if dns != "" {
+		cmd = exec.Command("networksetup", "-setdnsservers", interfaceName, dns)
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("设置DNS失败: %v", err)
+		}
+	} else {
+		// 如果没有指定DNS，则清除DNS设置
+		cmd = exec.Command("networksetup", "-setdnsservers", interfaceName, "empty")
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("清除DNS设置失败: %v", err)
+		}
+	}
+
+	return nil
+}
+
 func (m *MacOSNetworkManager) GetCurrentConfig(interfaceName string) (*InterfaceInfo, error) {
 	interfaces, err := m.GetInterfaces()
 	if err != nil {

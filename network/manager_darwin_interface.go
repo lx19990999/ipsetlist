@@ -20,6 +20,7 @@ type NetworkManager interface {
 	GetInterfaces() ([]InterfaceInfo, error)
 	SetStaticIP(interfaceName string, ip string, subnetMask string, gateway string, dns string) error
 	SetDHCP(interfaceName string) error
+	SetDHCPWithDNS(interfaceName string, dns string) error
 	GetCurrentConfig(interfaceName string) (*InterfaceInfo, error)
 }
 
